@@ -201,8 +201,10 @@ jobs:
             dist/SHA256SUMS
           fail_on_unmatched_files: true
           body_path: dist/release-notes.md
+          prerelease: ${{ contains(github.ref_name, '-') }}
 
       - name: Close matching Envoy impact issue
+        if: ${{ !contains(github.ref_name, '-') }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
