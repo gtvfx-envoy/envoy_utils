@@ -16,7 +16,8 @@ use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, NaiveDateTime, Utc};
 use envoy_core::config::expand::expand_source;
-use envoy_core::config::locate::{CONFIG_ROOT_VAR, REDIRECT_FILE_NAME};
+use envoy_core::config::layout::app_executable;
+use envoy_core::config::locate::{is_safe_team, CONFIG_ROOT_VAR, REDIRECT_FILE_NAME};
 use envoy_core::config::redirect::{normalize_user, Redirect, Severity};
 use envoy_core::config::ConfigError;
 
@@ -74,10 +75,7 @@ impl Platform {
 
     /// What the launcher looks for in a version's folder on this system.
     pub fn executable(self) -> &'static str {
-        match self {
-            Self::Windows => "bin/envoy.exe",
-            Self::Linux | Self::MacOs => "bin/envoy",
-        }
+        app_executable(self == Self::Windows)
     }
 }
 
@@ -649,19 +647,6 @@ fn redirect_directory(root: &Path, team: Option<&str>) -> Result<PathBuf> {
 end it with a '.'."
         ))),
     }
-}
-
-/// The launcher's rule for a team name, which becomes a folder name.
-///
-/// A name may not end with a dot either, which is stricter than the launcher:
-/// Windows drops trailing dots from a folder name, so such a name would publish
-/// into another folder than the one it names.
-fn is_safe_team(name: &str) -> bool {
-    !name.is_empty()
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
-        && !name.ends_with('.')
 }
 
 /// Who is publishing, as the name in a history entry.

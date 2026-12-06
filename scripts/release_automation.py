@@ -27,7 +27,9 @@ DIRECT_ENVOY_APIS = (
     "envoy_core::config::redirect::{Redirect, Severity, is_safe_version, normalize_user}",
     "envoy_core::config::ConfigError",
     "envoy_core::config::expand::expand_source",
-    "envoy_core::config::locate::{CONFIG_ROOT_VAR, REDIRECT_FILE_NAME}",
+    "envoy_core::config::locate::{CONFIG_ROOT_VAR, REDIRECT_FILE_NAME, is_safe_team}",
+    "envoy_core::config::layout::{Target, INSTALLERS, SHIM_DIR, POINTER_FILE, POINTER_SCHEMA, "
+    "VERSION_FLAG, VERSION_REPORT_PREFIX, app_executable}",
 )
 ENVOY_MANIFEST_URL = (
     "https://raw.githubusercontent.com/gtvfx-envoy/envoy/{tag}/rust/Cargo.toml"

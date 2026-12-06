@@ -27,6 +27,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
+pub use envoy_core::config::layout::Target;
+use envoy_core::config::layout::{
+    INSTALLERS, POINTER_FILE, POINTER_SCHEMA, SHIM_DIR, VERSION_FLAG, VERSION_REPORT_PREFIX,
+};
 use envoy_core::config::redirect::is_safe_version;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -37,32 +41,10 @@ use crate::share::{
     unreadable_by_others, Env, PublishLock, LOCK_WAIT,
 };
 
-/// The folder under the config root that holds the launcher.
-const SHIM_DIR: &str = "shim";
-
-/// The file that names the launcher version installed launchers follow.
-const POINTER_FILE: &str = "current.json";
-
-/// The newest pointer layout this `engit` writes, and the newest it will replace.
-const POINTER_SCHEMA: u32 = 1;
-
 /// The empty file publishers take turns on, kept in the shim folder.
 const LOCK_FILE: &str = ".shim.lock";
 
 const CHECKSUMS_FILE: &str = "SHA256SUMS";
-
-const ARCHIVE_PREFIX: &str = "envoy-shim-";
-
-/// What `--envoy-shim-version` prints before the version.
-const REPORT_PREFIX: &str = "envoy-shim ";
-
-/// The installers that go up to the shim folder, in the order they are listed.
-const INSTALLERS: [&str; 4] = [
-    "install-envoy.ps1",
-    "uninstall-envoy.ps1",
-    "install-envoy.sh",
-    "uninstall-envoy.sh",
-];
 
 /// How long a launcher gets to say which version it is.
 const RUN_TIMEOUT: Duration = Duration::from_secs(15);
@@ -112,91 +94,6 @@ impl Limits {
         let entries = u64::try_from(self.entries).unwrap_or(u64::MAX);
         self.total_bytes
             .saturating_add(entries.saturating_add(2).saturating_mul(PER_ENTRY))
-    }
-}
-
-/// A platform the launcher is built for, named as the folders of `shim/<version>/` name it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Target {
-    /// `windows-x86_64`.
-    WindowsX64,
-    /// `linux-x86_64-musl`.
-    LinuxX64Musl,
-    /// `macos-aarch64`.
-    MacosArm64,
-    /// `macos-x86_64`.
-    MacosX64,
-}
-
-impl Target {
-    /// Every platform a release builds the launcher for.
-    pub const ALL: [Target; 4] = [
-        Target::WindowsX64,
-        Target::LinuxX64Musl,
-        Target::MacosArm64,
-        Target::MacosX64,
-    ];
-
-    /// The name of the platform's folder, and of its part of an archive's name.
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::WindowsX64 => "windows-x86_64",
-            Self::LinuxX64Musl => "linux-x86_64-musl",
-            Self::MacosArm64 => "macos-aarch64",
-            Self::MacosX64 => "macos-x86_64",
-        }
-    }
-
-    fn is_windows(self) -> bool {
-        self == Self::WindowsX64
-    }
-
-    /// Windows archives are ZIP files; the others are compressed tar files.
-    fn extension(self) -> &'static str {
-        if self.is_windows() {
-            "zip"
-        } else {
-            "tar.gz"
-        }
-    }
-
-    /// The file the launcher is published as.
-    fn launcher(self) -> &'static str {
-        if self.is_windows() {
-            "envoy.exe"
-        } else {
-            "envoy"
-        }
-    }
-
-    /// The installers an archive for this platform carries.
-    fn installers(self) -> [&'static str; 2] {
-        if self.is_windows() {
-            [INSTALLERS[0], INSTALLERS[1]]
-        } else {
-            [INSTALLERS[2], INSTALLERS[3]]
-        }
-    }
-
-    /// The platform this program runs on, when a launcher is built for it.
-    pub fn host() -> Option<Self> {
-        if cfg!(all(windows, target_arch = "x86_64")) {
-            Some(Self::WindowsX64)
-        } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-            Some(Self::LinuxX64Musl)
-        } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-            Some(Self::MacosArm64)
-        } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
-            Some(Self::MacosX64)
-        } else {
-            None
-        }
-    }
-}
-
-impl fmt::Display for Target {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(self.label())
     }
 }
 
@@ -765,13 +662,13 @@ fn find_archives(directory: &Path) -> Result<Vec<Found>> {
 
 /// The platform and version an archive's name gives, or `None` for a file that
 /// is not a launcher archive of a release.
+///
+/// Envoy's layout splits the name without judging the version. A release
+/// version is required here, so that the label of a test build is not taken for
+/// a release.
 fn parse_archive_name(name: &str) -> Option<(Target, String)> {
-    let rest = name.strip_prefix(ARCHIVE_PREFIX)?;
-    Target::ALL.into_iter().find_map(|target| {
-        let suffix = format!("-{}.{}", target.label(), target.extension());
-        let version = rest.strip_suffix(&suffix)?;
-        is_release_version(version).then(|| (target, version.to_string()))
-    })
+    let (target, version) = Target::split_archive_name(name)?;
+    is_release_version(version).then(|| (target, version.to_string()))
 }
 
 fn choose_version(found: &[Found], wanted: Option<&str>, directory: &Path) -> Result<String> {
@@ -1326,7 +1223,7 @@ they may and publish again."
         ))
     })?;
     let said = said.trim();
-    let reported = said.strip_prefix(REPORT_PREFIX).unwrap_or(said);
+    let reported = said.strip_prefix(VERSION_REPORT_PREFIX).unwrap_or(said);
     if !same_version(reported, version) {
         return Err(EngitError::Shim(format!(
             "The launcher in {} reports {:?}, not {version}. It was not published.",
@@ -1353,7 +1250,7 @@ fn could_not_start(error: &io::Error) -> bool {
 /// The command that makes a launcher say which version it is.
 fn version_command(path: &Path) -> Command {
     let mut command = Command::new(path);
-    command.arg("--envoy-shim-version");
+    command.arg(VERSION_FLAG);
     command
 }
 
@@ -1960,14 +1857,6 @@ mod tests {
         }
     }
 
-    fn archive_name(target: Target, version: &str) -> String {
-        format!(
-            "{ARCHIVE_PREFIX}{version}-{}.{}",
-            target.label(),
-            target.extension()
-        )
-    }
-
     /// Write `SHA256SUMS` for every file in the release folder, as the release does.
     fn write_sums(release: &Path) {
         let mut names: Vec<String> = fs::read_dir(release)
@@ -1989,7 +1878,7 @@ mod tests {
     fn add_release(setup: &Setup, version: &str, targets: &[Target], marker: &str) {
         for target in targets {
             fs::write(
-                setup.release.join(archive_name(*target, version)),
+                setup.release.join(target.archive_name(version)),
                 archive_bytes(*target, marker),
             )
             .expect("archive is written");
@@ -2127,27 +2016,6 @@ mod tests {
         assert_eq!(parsed["schema"], 1);
         assert_eq!(parsed["version"], "v0.8.0-alpha.2");
         assert!(is_safe_version("v0.8.0-alpha.2"));
-    }
-
-    #[test]
-    fn what_the_installers_and_the_launcher_look_for_is_what_is_published() {
-        // These names are the contract with the launcher and its installers.
-        let labels: Vec<&str> = Target::ALL.iter().map(|target| target.label()).collect();
-        assert_eq!(
-            labels,
-            [
-                "windows-x86_64",
-                "linux-x86_64-musl",
-                "macos-aarch64",
-                "macos-x86_64"
-            ]
-        );
-        assert_eq!(Target::WindowsX64.launcher(), "envoy.exe");
-        assert_eq!(Target::MacosArm64.launcher(), "envoy");
-        assert_eq!(SHIM_DIR, "shim");
-        assert_eq!(POINTER_FILE, "current.json");
-        assert_eq!(INSTALLERS[..2], Target::WindowsX64.installers());
-        assert_eq!(INSTALLERS[2..], Target::LinuxX64Musl.installers());
     }
 
     #[test]
@@ -2345,12 +2213,8 @@ mod tests {
         let setup = setup();
         add_release(&setup, VERSION, &[Target::WindowsX64], "build 1");
         publish(&setup, &options(&setup)).expect("publishes");
-        fs::remove_file(
-            setup
-                .release
-                .join(archive_name(Target::WindowsX64, VERSION)),
-        )
-        .expect("the archive is removed");
+        fs::remove_file(setup.release.join(Target::WindowsX64.archive_name(VERSION)))
+            .expect("the archive is removed");
         add_release(&setup, VERSION, &[Target::MacosX64], "build 1");
 
         let report = publish(&setup, &options(&setup)).expect("publishes the rest");
@@ -2383,7 +2247,7 @@ mod tests {
         release_of_all(&setup);
         let archive = setup
             .release
-            .join(archive_name(Target::LinuxX64Musl, VERSION));
+            .join(Target::LinuxX64Musl.archive_name(VERSION));
         let mut bytes = fs::read(&archive).expect("archive reads");
         bytes.push(0);
         fs::write(&archive, bytes).expect("archive is changed");
@@ -2630,9 +2494,7 @@ mod tests {
     #[test]
     fn an_archive_without_the_launcher_or_its_installers_is_refused() {
         let setup = setup();
-        let windows = setup
-            .release
-            .join(archive_name(Target::WindowsX64, VERSION));
+        let windows = setup.release.join(Target::WindowsX64.archive_name(VERSION));
 
         fs::write(
             &windows,
@@ -2696,9 +2558,7 @@ mod tests {
             ("..\\..\\evil.txt", b"x", 0o644),
         ]);
         fs::write(
-            setup
-                .release
-                .join(archive_name(Target::WindowsX64, VERSION)),
+            setup.release.join(Target::WindowsX64.archive_name(VERSION)),
             zip,
         )
         .expect("archive is written");
@@ -2706,12 +2566,8 @@ mod tests {
         let error = message(publish(&setup, &options(&setup)));
         assert!(error.contains("outside the folder"), "{error}");
 
-        fs::remove_file(
-            setup
-                .release
-                .join(archive_name(Target::WindowsX64, VERSION)),
-        )
-        .expect("removed");
+        fs::remove_file(setup.release.join(Target::WindowsX64.archive_name(VERSION)))
+            .expect("removed");
         let tar = tar_with(&[
             Entry::File("envoy", b"launcher", 0o755),
             Entry::File("install-envoy.sh", b"i", 0o755),
@@ -2721,7 +2577,7 @@ mod tests {
         fs::write(
             setup
                 .release
-                .join(archive_name(Target::LinuxX64Musl, VERSION)),
+                .join(Target::LinuxX64Musl.archive_name(VERSION)),
             tar,
         )
         .expect("archive is written");
@@ -2776,9 +2632,7 @@ mod tests {
             ("license", b"two", 0o644),
         ]);
         fs::write(
-            setup
-                .release
-                .join(archive_name(Target::WindowsX64, VERSION)),
+            setup.release.join(Target::WindowsX64.archive_name(VERSION)),
             zip,
         )
         .expect("archive is written");
@@ -2830,9 +2684,7 @@ mod tests {
             .expect("a link is added");
         let zip = writer.finish().expect("zip finishes").into_inner();
         fs::write(
-            other
-                .release
-                .join(archive_name(Target::WindowsX64, VERSION)),
+            other.release.join(Target::WindowsX64.archive_name(VERSION)),
             zip,
         )
         .expect("archive is written");
@@ -2856,7 +2708,7 @@ mod tests {
         fs::write(
             setup
                 .release
-                .join(archive_name(Target::LinuxX64Musl, VERSION)),
+                .join(Target::LinuxX64Musl.archive_name(VERSION)),
             tar,
         )
         .expect("archive is written");
@@ -3394,7 +3246,7 @@ mod tests {
             Entry::File("uninstall-envoy.sh", b"unix uninstaller", 0o755),
         ]);
         fs::write(
-            setup.release.join(archive_name(Target::MacosX64, VERSION)),
+            setup.release.join(Target::MacosX64.archive_name(VERSION)),
             other,
         )
         .expect("archive is written");
