@@ -198,6 +198,7 @@ jobs:
             dist/*.zip
             dist/*.tar.gz
             dist/compatibility.json
+            dist/release-notes.md
             dist/SHA256SUMS
           fail_on_unmatched_files: true
           body_path: dist/release-notes.md
