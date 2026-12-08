@@ -600,7 +600,7 @@ checksum = "9e5e8f6c15a24b9a3ee5efec809ccd006d3b30e8b3bb63c39af737c7f87daa1d"
 
 [[package]]
 name = "engit-cli"
-version = "0.3.1-alpha.1"
+version = "0.3.1"
 dependencies = [
  "assert_cmd",
  "clap",
@@ -614,7 +614,7 @@ dependencies = [
 
 [[package]]
 name = "engit-core"
-version = "0.3.1-alpha.1"
+version = "0.3.1"
 dependencies = [
  "chrono",
  "envoy-core",
@@ -633,8 +633,8 @@ dependencies = [
 
 [[package]]
 name = "envoy-config"
-version = "0.8.0-alpha.3"
-source = "git+https://github.com/gtvfx-envoy/envoy?tag=v0.8.0-alpha.3#baefa5150f6aee8ae1f026668dcd86956bbbcf89"
+version = "0.8.0"
+source = "git+https://github.com/gtvfx-envoy/envoy?tag=v0.8.0#abe66aa639e4680c6207fc4d128c83b109588ee3"
 dependencies = [
  "serde",
  "serde_yaml",
@@ -643,8 +643,8 @@ dependencies = [
 
 [[package]]
 name = "envoy-core"
-version = "0.8.0-alpha.3"
-source = "git+https://github.com/gtvfx-envoy/envoy?tag=v0.8.0-alpha.3#baefa5150f6aee8ae1f026668dcd86956bbbcf89"
+version = "0.8.0"
+source = "git+https://github.com/gtvfx-envoy/envoy?tag=v0.8.0#abe66aa639e4680c6207fc4d128c83b109588ee3"
 dependencies = [
  "age",
  "base64 0.22.1",
@@ -670,8 +670,8 @@ dependencies = [
 
 [[package]]
 name = "envoy-store"
-version = "0.8.0-alpha.3"
-source = "git+https://github.com/gtvfx-envoy/envoy?tag=v0.8.0-alpha.3#baefa5150f6aee8ae1f026668dcd86956bbbcf89"
+version = "0.8.0"
+source = "git+https://github.com/gtvfx-envoy/envoy?tag=v0.8.0#abe66aa639e4680c6207fc4d128c83b109588ee3"
 dependencies = [
  "fs4",
  "json_comments",
