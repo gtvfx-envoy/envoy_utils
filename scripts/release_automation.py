@@ -21,6 +21,7 @@ SEMVER_PATTERN = re.compile(
 )
 WORKSPACE_PACKAGE_NAMES = {"engit-cli", "engit-core"}
 DIRECT_ENVOY_APIS = (
+    "envoy_core::compiled_stack::compile",
     "envoy_core::discovery::{discover_bundles_auto, Bundle}",
     "envoy_core::stack::Stack",
     "envoy_core::stack_registry::is_stack_name",

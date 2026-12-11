@@ -34,7 +34,7 @@ use engit_core::dev::{
     run_dev_unlink_rust,
 };
 use engit_core::error::{EngitError, Result};
-use engit_core::framework::run_publish_stack;
+use engit_core::framework::run_publish_stack_with_compilation;
 use engit_core::publish::{
     bundle_publish, default_bundle_publish_root, detect_version, is_bndlid, resolve_bndlid_to_path,
     BundlePublishOptions,
@@ -501,6 +501,9 @@ ENVOY_STACK_PUBLISH_ROOT."
 
     #[arg(long, help = "Show what would be written without writing anything.")]
     dry_run: bool,
+
+    #[arg(long, help = "Publish without compiled Stack metadata.")]
+    no_compile: bool,
 }
 
 #[derive(Debug, Args)]
@@ -1148,7 +1151,12 @@ fn run() -> Result<()> {
                 }
             }
             PublishCommands::Stack(args) => {
-                let result = run_publish_stack(args.output.as_deref(), &args.source, args.dry_run)?;
+                let result = run_publish_stack_with_compilation(
+                    args.output.as_deref(),
+                    &args.source,
+                    args.dry_run,
+                    !args.no_compile,
+                )?;
 
                 if !args.dry_run {
                     print_published_stack(&result);

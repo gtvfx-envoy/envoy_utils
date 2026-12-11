@@ -606,3 +606,74 @@ fn publish_stack_without_stack_root_or_env_var_fails_with_expected_message() {
         "stderr was:\n{stderr}"
     );
 }
+
+#[test]
+fn publish_stack_requires_compilation_unless_explicitly_disabled() {
+    let temp = tempfile::tempdir().expect("temporary directory");
+    let bundle = temp.path().join("bundle");
+    std::fs::create_dir_all(bundle.join(".envoy")).expect("bundle environment");
+    std::fs::write(bundle.join(".bundle"), "{}").expect("invalid marker");
+    let source_dir = temp.path().join("studio");
+    std::fs::create_dir(&source_dir).expect("Stack source directory");
+    let stack = source_dir.join("studio.estack");
+    std::fs::write(
+        &stack,
+        format!("bundles:\n  - path: '{}'\n", bundle.display()),
+    )
+    .expect("Stack");
+    let output = temp.path().join("published");
+
+    let assert = Command::cargo_bin("engit")
+        .expect("engit binary")
+        .args(["publish", "stack"])
+        .arg(&stack)
+        .arg("--output")
+        .arg(&output)
+        .assert()
+        .failure();
+    let stderr = stderr_text(&assert);
+    assert!(stderr.contains("compiled Stack"), "stderr was:\n{stderr}");
+    let name_dir = output.join("studio");
+    assert!(
+        !name_dir.exists()
+            || std::fs::read_dir(&name_dir)
+                .expect("Stack directory")
+                .count()
+                == 0
+    );
+
+    Command::cargo_bin("engit")
+        .expect("engit binary")
+        .args(["publish", "stack"])
+        .arg(&stack)
+        .arg("--output")
+        .arg(&output)
+        .args(["--no-compile", "--dry-run"])
+        .assert()
+        .success();
+    assert!(
+        !name_dir.exists()
+            || std::fs::read_dir(&name_dir)
+                .expect("Stack directory")
+                .count()
+                == 0
+    );
+
+    Command::cargo_bin("engit")
+        .expect("engit binary")
+        .args(["publish", "stack"])
+        .arg(&stack)
+        .arg("--output")
+        .arg(&output)
+        .arg("--no-compile")
+        .assert()
+        .success();
+    let version = std::fs::read_dir(&name_dir)
+        .expect("Stack directory")
+        .next()
+        .expect("published version")
+        .expect("version entry")
+        .path();
+    assert!(version.join("studio.estack").is_file());
+    assert!(!version.join("studio.estackc").exists());
+}
