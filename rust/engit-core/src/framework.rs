@@ -275,6 +275,29 @@ mod tests {
     }
 
     #[test]
+    fn existing_version_keeps_both_stack_and_sidecar() {
+        let temp = tempdir().expect("temporary directory");
+        let source = write_stack_source(temp.path(), "studio");
+        let root = temp.path().join("stacks");
+        let published =
+            publish_stack_at(&root, &source, false, "2026-08-01-152345").expect("first publish");
+        let sidecar = published.with_extension("estackc");
+        let original_stack = fs::read(&published).expect("published Stack");
+        let original_sidecar = fs::read(&sidecar).expect("published sidecar");
+        fs::write(
+            &source,
+            format!("{}\n# changed\n", fs::read_to_string(&source).unwrap()),
+        )
+        .expect("change source");
+
+        let error = publish_stack_at(&root, &source, false, "2026-08-01-152345")
+            .expect_err("cannot republish a version");
+        assert!(error.to_string().contains("immutable"));
+        assert_eq!(fs::read(&published).unwrap(), original_stack);
+        assert_eq!(fs::read(&sidecar).unwrap(), original_sidecar);
+    }
+
+    #[test]
     fn publish_can_omit_compilation() {
         let temp = tempdir().expect("failed to create temp dir");
         let source = write_stack_source(temp.path(), "studio");
