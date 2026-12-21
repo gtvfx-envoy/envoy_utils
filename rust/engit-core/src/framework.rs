@@ -298,6 +298,87 @@ mod tests {
     }
 
     #[test]
+    fn interrupted_publisher_does_not_expose_a_partial_stack() {
+        const CHILD_ROOT: &str = "ENGIT_TEST_INTERRUPTED_STACK_ROOT";
+        const TEST_NAME: &str =
+            "framework::tests::interrupted_publisher_does_not_expose_a_partial_stack";
+        if let Some(root) = std::env::var_os(CHILD_ROOT) {
+            let root = PathBuf::from(root);
+            publish_stack_at(
+                &root.join("stacks"),
+                &root.join("studio").join("studio.estack"),
+                false,
+                "new",
+            )
+            .expect("child publication");
+            panic!("publisher finished before it could be interrupted");
+        }
+
+        let temp = tempdir().expect("temporary directory");
+        let source = write_stack_source(temp.path(), "studio");
+        let bundle = temp.path().join("studio-bundle");
+        fs::write(
+            bundle.join(".bundle"),
+            r#"{"bndlid":"gt:studio","version":"1.0.0"}"#,
+        )
+        .expect("published Bundle marker");
+        fs::write(
+            bundle.join(".envoy").join("global_env.json"),
+            format!(r#"{{"VALUE":"{}"}}"#, "x".repeat(8 * 1024 * 1024)),
+        )
+        .expect("large environment keeps compilation in progress");
+        let stack_root = temp.path().join("stacks");
+        let old = stack_root.join("studio").join("old");
+        fs::create_dir_all(&old).expect("old publication directory");
+        fs::copy(&source, old.join("studio.estack")).expect("old publication");
+
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", TEST_NAME, "--nocapture"])
+            .env(CHILD_ROOT, temp.path())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("start publisher");
+        let staged = stack_root
+            .join("studio")
+            .join("new")
+            .join(format!(".studio.{}.estack", child.id()));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let mut found = false;
+        while std::time::Instant::now() < deadline {
+            if staged.is_file() {
+                found = true;
+                break;
+            }
+            if child.try_wait().expect("publisher status").is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        if child.try_wait().expect("publisher status").is_none() {
+            child.kill().expect("interrupt publisher");
+        }
+        child.wait().expect("reap publisher");
+        assert!(found, "publisher never reached the staging phase");
+        assert!(
+            !stack_root
+                .join("studio")
+                .join("new")
+                .join("studio.estack")
+                .exists(),
+            "an interrupted publication must not expose the final Stack"
+        );
+
+        let _lock = crate::ENVOY_ENV_MUTEX
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let _roots = EnvVarGuard::set("ENVOY_STACK_ROOTS", Some(stack_root.as_os_str()));
+        let versions = envoy_core::stack_registry::list_stack_versions("studio");
+        assert_eq!(versions.len(), 1);
+        assert_eq!(versions[0].0, "old");
+    }
+
+    #[test]
     fn publish_can_omit_compilation() {
         let temp = tempdir().expect("failed to create temp dir");
         let source = write_stack_source(temp.path(), "studio");
