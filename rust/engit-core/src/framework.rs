@@ -223,6 +223,23 @@ mod tests {
         source
     }
 
+    fn publish_test_bundle(bundle: &Path, output: &Path, version: &str, force: bool) -> PathBuf {
+        crate::publish::bundle_publish(
+            bundle,
+            &crate::publish::BundlePublishOptions {
+                output_dir: output,
+                version,
+                create_zip: false,
+                extra_includes: &[],
+                extra_excludes: &[],
+                force,
+                dry_run: false,
+            },
+        )
+        .expect("publish Bundle")
+        .directory
+    }
+
     #[test]
     fn publishes_stack_to_immutable_version_directory() {
         let temp = tempdir().expect("failed to create temp dir");
@@ -428,6 +445,97 @@ mod tests {
             .expect("sidecar matches source")
             .validate(&bundle_infos)
             .expect("sidecar matches final Bundles");
+    }
+
+    #[test]
+    fn stack_compiles_an_existing_multihyphen_bundle_publish() {
+        let temp = tempdir().unwrap();
+        let bundle = temp.path().join("gt-ext-python");
+        fs::create_dir_all(bundle.join(".envoy")).unwrap();
+        fs::write(
+            bundle.join(".envoy").join("commands.json"),
+            r#"{"run":{"environment":[]}}"#,
+        )
+        .unwrap();
+        let published_bundle =
+            publish_test_bundle(&bundle, &temp.path().join("bundles"), "1.0", false);
+        let marker: serde_json::Value =
+            serde_json::from_slice(&fs::read(published_bundle.join(".bundle")).unwrap()).unwrap();
+        assert_eq!(marker["bndlid"], "gt:ext:python");
+
+        let source = write_stack_source(temp.path(), "studio");
+        fs::write(
+            &source,
+            format!("bundles:\n  - path: '{}'\n", published_bundle.display()),
+        )
+        .unwrap();
+        let published = publish_stack_at(&temp.path().join("stacks"), &source, false, "test")
+            .expect("compile legacy Bundle");
+        let stack = Stack::new(&published).unwrap();
+        let infos = stack.bundle_infos().unwrap();
+        assert_eq!(infos[0].bndlid(), "gt:ext:python");
+        envoy_core::compiled_stack::decode(
+            &fs::read(published.with_extension("estackc")).unwrap(),
+            &fs::read(&published).unwrap(),
+        )
+        .unwrap()
+        .validate(&infos)
+        .expect("compiled identity is preserved");
+    }
+
+    #[test]
+    fn dev_bundle_requires_opt_out_and_forced_republish_stays_live() {
+        let temp = tempdir().unwrap();
+        let bundle = temp.path().join("gt-devtool");
+        fs::create_dir_all(bundle.join(".envoy")).unwrap();
+        fs::write(
+            bundle.join(".envoy").join("commands.json"),
+            r#"{"run":{"environment":[]}}"#,
+        )
+        .unwrap();
+        let global = bundle.join(".envoy").join("global_env.json");
+        fs::write(&global, r#"{"VALUE":"old"}"#).unwrap();
+        let bundle_root = temp.path().join("bundles");
+        let published_bundle = publish_test_bundle(&bundle, &bundle_root, "dev", false);
+        let source = write_stack_source(temp.path(), "studio");
+        fs::write(
+            &source,
+            format!("bundles:\n  - path: '{}'\n", published_bundle.display()),
+        )
+        .unwrap();
+        let stack_root = temp.path().join("stacks");
+        let error = publish_stack_at(&stack_root, &source, false, "compiled").unwrap_err();
+        assert!(error.to_string().contains("--no-compile"), "{error}");
+        let stack = publish_stack_at_with_compilation(&stack_root, &source, false, "live", false)
+            .expect("explicitly publish without compiled metadata");
+        assert!(!stack.with_extension("estackc").exists());
+        fs::write(global, r#"{"VALUE":"new"}"#).unwrap();
+        publish_test_bundle(&bundle, &bundle_root, "dev", true);
+
+        let infos = Stack::new(&stack).unwrap().bundle_infos().unwrap();
+        let mut registry = envoy_core::commands::CommandRegistry::empty();
+        registry.load_from_bundles(&infos);
+        let settings = envoy_core::bundle_store::CacheSettings::resolve_with(
+            |_| None,
+            None,
+            temp.path().join("cache"),
+        );
+        let (registry, bundles) = envoy_core::bundle_store::cache_for_command(
+            registry,
+            Some(infos),
+            "run",
+            None,
+            &settings,
+        );
+        let bundles = bundles.unwrap();
+        let (env, _) =
+            envoy_core::runtime::prepare_env("run", &registry, Some(&bundles), false, None, None)
+                .expect("live republished environment");
+        assert_eq!(env.get("VALUE").map(String::as_str), Some("new"));
+        assert_eq!(
+            fs::canonicalize(&bundles[0].root).unwrap(),
+            fs::canonicalize(&published_bundle).unwrap()
+        );
     }
 
     #[test]

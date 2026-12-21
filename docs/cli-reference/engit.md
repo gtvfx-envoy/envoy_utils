@@ -209,7 +209,9 @@ engit publish stack SOURCE [OPTIONS]
 By default, Engit compiles published Bundle command definitions and referenced
 environment data into an `.estackc` sidecar. Checkout metadata stays live.
 Compilation failure stops the publish; use `--no-compile` to publish without a
-sidecar deliberately. The sidecar is placed before the `.estack` becomes
+sidecar deliberately. Mutable Bundles published with `--version dev` require
+`--no-compile`; Envoy reads them from their source and does not cache them.
+The sidecar is placed before the `.estack` becomes
 visible. Relative Bundle paths are checked from the final publication directory;
 `--dry-run` checks them from the source directory instead.
 
