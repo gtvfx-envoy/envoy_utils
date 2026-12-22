@@ -192,6 +192,7 @@ immediate parent directory must use the same name.
 
 ```text
 <root>/<name>/<timestamp>/<name>.estack
+<root>/<name>/<timestamp>/<name>.estackc
 ```
 
 ```text
@@ -202,7 +203,23 @@ engit publish stack SOURCE [OPTIONS]
 |---|---|
 | `SOURCE` | Strict YAML `.estack` file |
 | `--output`, `-o DIR` | Stack publish root. Defaults to `ENVOY_STACK_PUBLISH_ROOT` |
+| `--no-compile` | Publish only the `.estack`, without compiled metadata |
 | `--dry-run` | Validate and show planned writes without publishing |
+
+By default, Engit compiles published Bundle command definitions and referenced
+environment data into an `.estackc` sidecar. Checkout metadata stays live.
+Compilation failure stops the publish; use `--no-compile` to publish without a
+sidecar deliberately. Mutable Bundles published with `--version dev` require
+`--no-compile`; Envoy reads them from their source and does not cache them.
+The sidecar is placed before the `.estack` becomes
+visible. Relative Bundle paths are checked from the final publication directory;
+`--dry-run` checks them from the source directory instead.
+
+The sidecar includes environment data, so its publication location must not
+grant broader read access than the Bundle metadata. Administrators should
+enforce immutability and access through filesystem and share policy; Engit
+does not change ACLs. Once published, a Bundle version must not be modified
+in place: Envoy trusts that invariant when using compiled data.
 
 ```powershell
 engit publish stack V:/repo/gtvfx-envoy/stacks/studio/studio.estack

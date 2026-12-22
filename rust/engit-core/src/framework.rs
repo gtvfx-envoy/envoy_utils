@@ -30,15 +30,21 @@ fn current_timestamp() -> String {
     Utc::now().format(TIMESTAMP_FORMAT).to_string()
 }
 
-fn cleanup_failed_publish(version_dir: &Path) {
-    let _ = fs::remove_dir_all(version_dir);
-}
-
 fn publish_stack_at(
     stack_root: &Path,
     source: &Path,
     dry_run: bool,
     timestamp: &str,
+) -> Result<PathBuf> {
+    publish_stack_at_with_compilation(stack_root, source, dry_run, timestamp, true)
+}
+
+fn publish_stack_at_with_compilation(
+    stack_root: &Path,
+    source: &Path,
+    dry_run: bool,
+    timestamp: &str,
+    compile: bool,
 ) -> Result<PathBuf> {
     if !source.is_file() {
         return Err(EngitError::Validation(format!(
@@ -75,6 +81,14 @@ fn publish_stack_at(
     let destination = version_dir.join(format!("{name}.estack"));
 
     if dry_run {
+        if compile {
+            envoy_core::compiled_stack::compile(source_path)
+                .map_err(|error| EngitError::Framework(error.to_string()))?;
+            println!(
+                "Would compile: {}",
+                destination.with_extension("estackc").display()
+            );
+        }
         println!("Would publish: {}", source_path.display());
         println!("          to: {}", destination.display());
         return Ok(destination);
@@ -92,16 +106,33 @@ fn publish_stack_at(
         }
     })?;
 
-    let staged_destination = version_dir.join(format!(".{name}.estack.{}.tmp", std::process::id()));
-    if let Err(source) = fs::copy(source_path, &staged_destination) {
-        let _ = fs::remove_file(&staged_destination);
-        cleanup_failed_publish(&version_dir);
-        return Err(EngitError::io(&destination, source));
-    }
-    if let Err(source) = fs::rename(&staged_destination, &destination) {
-        let _ = fs::remove_file(&staged_destination);
-        cleanup_failed_publish(&version_dir);
-        return Err(EngitError::io(&destination, source));
+    let staged_destination = version_dir.join(format!(".{name}.{}.estack", std::process::id()));
+    let result = (|| {
+        fs::copy(source_path, &staged_destination)
+            .map_err(|source| EngitError::io(&destination, source))?;
+        if compile {
+            let contents = envoy_core::compiled_stack::compile(&staged_destination)
+                .map_err(|error| EngitError::Framework(error.to_string()))?;
+            let compiled = destination.with_extension("estackc");
+            let staged_compiled =
+                version_dir.join(format!(".{name}.estackc.{}.tmp", std::process::id()));
+            fs::write(&staged_compiled, contents)
+                .map_err(|source| EngitError::io(&staged_compiled, source))?;
+            fs::rename(&staged_compiled, &compiled)
+                .map_err(|source| EngitError::io(&compiled, source))?;
+        }
+        fs::rename(&staged_destination, &destination)
+            .map_err(|source| EngitError::io(&destination, source))?;
+        Ok(())
+    })();
+    if let Err(error) = result {
+        if let Err(cleanup) = fs::remove_dir_all(&version_dir) {
+            return Err(EngitError::Publish(format!(
+                "{error}; could not remove incomplete publication {}: {cleanup}",
+                version_dir.display()
+            )));
+        }
+        return Err(error);
     }
 
     Ok(destination)
@@ -121,6 +152,20 @@ pub fn run_publish_stack(
     publish_stack_at(&stack_root, source, dry_run, &current_timestamp())
 }
 
+/// Publish a stack, optionally omitting its compiled metadata.
+pub fn run_publish_stack_with_compilation(
+    stack_root: Option<&Path>,
+    source: &Path,
+    dry_run: bool,
+    compile: bool,
+) -> Result<PathBuf> {
+    let stack_root = match stack_root {
+        Some(path) => path.to_path_buf(),
+        None => default_stack_root_from_env()?,
+    };
+    publish_stack_at_with_compilation(&stack_root, source, dry_run, &current_timestamp(), compile)
+}
+
 #[cfg(test)]
 mod tests {
     use std::ffi::{OsStr, OsString};
@@ -130,8 +175,8 @@ mod tests {
     use tempfile::tempdir;
 
     use super::{
-        current_timestamp, default_stack_root_from_env, publish_stack_at, run_publish_stack,
-        STACK_PUBLISH_ROOT_VAR,
+        current_timestamp, default_stack_root_from_env, publish_stack_at,
+        publish_stack_at_with_compilation, run_publish_stack, STACK_PUBLISH_ROOT_VAR,
     };
     use crate::ENVOY_ENV_MUTEX;
     use envoy_core::stack::Stack;
@@ -178,6 +223,23 @@ mod tests {
         source
     }
 
+    fn publish_test_bundle(bundle: &Path, output: &Path, version: &str, force: bool) -> PathBuf {
+        crate::publish::bundle_publish(
+            bundle,
+            &crate::publish::BundlePublishOptions {
+                output_dir: output,
+                version,
+                create_zip: false,
+                extra_includes: &[],
+                extra_excludes: &[],
+                force,
+                dry_run: false,
+            },
+        )
+        .expect("publish Bundle")
+        .directory
+    }
+
     #[test]
     fn publishes_stack_to_immutable_version_directory() {
         let temp = tempdir().expect("failed to create temp dir");
@@ -209,7 +271,7 @@ mod tests {
             .unwrap_or_else(|error| panic!("stack should publish: {error}"));
 
         let version_dir = stack_root.join("studio").join("2026-08-01-152345");
-        let entries: Vec<_> = fs::read_dir(&version_dir)
+        let mut entries: Vec<_> = fs::read_dir(&version_dir)
             .expect("version directory should be readable")
             .map(|entry| {
                 entry
@@ -217,12 +279,290 @@ mod tests {
                     .file_name()
             })
             .collect();
+        entries.sort();
 
         assert_eq!(
             entries,
-            vec![OsStr::new("studio.estack").to_os_string()],
-            "version directory should contain only the published file, no staging artifacts"
+            vec![
+                OsStr::new("studio.estack").to_os_string(),
+                OsStr::new("studio.estackc").to_os_string(),
+            ],
+            "version directory should contain the Stack and sidecar, no staging artifacts"
         );
+    }
+
+    #[test]
+    fn existing_version_keeps_both_stack_and_sidecar() {
+        let temp = tempdir().expect("temporary directory");
+        let source = write_stack_source(temp.path(), "studio");
+        let root = temp.path().join("stacks");
+        let published =
+            publish_stack_at(&root, &source, false, "2026-08-01-152345").expect("first publish");
+        let sidecar = published.with_extension("estackc");
+        let original_stack = fs::read(&published).expect("published Stack");
+        let original_sidecar = fs::read(&sidecar).expect("published sidecar");
+        fs::write(
+            &source,
+            format!("{}\n# changed\n", fs::read_to_string(&source).unwrap()),
+        )
+        .expect("change source");
+
+        let error = publish_stack_at(&root, &source, false, "2026-08-01-152345")
+            .expect_err("cannot republish a version");
+        assert!(error.to_string().contains("immutable"));
+        assert_eq!(fs::read(&published).unwrap(), original_stack);
+        assert_eq!(fs::read(&sidecar).unwrap(), original_sidecar);
+    }
+
+    #[test]
+    fn interrupted_publisher_does_not_expose_a_partial_stack() {
+        const CHILD_ROOT: &str = "ENGIT_TEST_INTERRUPTED_STACK_ROOT";
+        const TEST_NAME: &str =
+            "framework::tests::interrupted_publisher_does_not_expose_a_partial_stack";
+        if let Some(root) = std::env::var_os(CHILD_ROOT) {
+            let root = PathBuf::from(root);
+            publish_stack_at(
+                &root.join("stacks"),
+                &root.join("studio").join("studio.estack"),
+                false,
+                "new",
+            )
+            .expect("child publication");
+            panic!("publisher finished before it could be interrupted");
+        }
+
+        let temp = tempdir().expect("temporary directory");
+        let source = write_stack_source(temp.path(), "studio");
+        let bundle = temp.path().join("studio-bundle");
+        fs::write(
+            bundle.join(".bundle"),
+            r#"{"bndlid":"gt:studio","version":"1.0.0"}"#,
+        )
+        .expect("published Bundle marker");
+        fs::write(
+            bundle.join(".envoy").join("global_env.json"),
+            format!(r#"{{"VALUE":"{}"}}"#, "x".repeat(8 * 1024 * 1024)),
+        )
+        .expect("large environment keeps compilation in progress");
+        let stack_root = temp.path().join("stacks");
+        let old = stack_root.join("studio").join("old");
+        fs::create_dir_all(&old).expect("old publication directory");
+        fs::copy(&source, old.join("studio.estack")).expect("old publication");
+
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", TEST_NAME, "--nocapture"])
+            .env(CHILD_ROOT, temp.path())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("start publisher");
+        let staged = stack_root
+            .join("studio")
+            .join("new")
+            .join(format!(".studio.{}.estack", child.id()));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let mut found = false;
+        while std::time::Instant::now() < deadline {
+            if staged.is_file() {
+                found = true;
+                break;
+            }
+            if child.try_wait().expect("publisher status").is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        if child.try_wait().expect("publisher status").is_none() {
+            child.kill().expect("interrupt publisher");
+        }
+        child.wait().expect("reap publisher");
+        assert!(found, "publisher never reached the staging phase");
+        assert!(
+            !stack_root
+                .join("studio")
+                .join("new")
+                .join("studio.estack")
+                .exists(),
+            "an interrupted publication must not expose the final Stack"
+        );
+
+        let _lock = crate::ENVOY_ENV_MUTEX
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let _roots = EnvVarGuard::set("ENVOY_STACK_ROOTS", Some(stack_root.as_os_str()));
+        let versions = envoy_core::stack_registry::list_stack_versions("studio");
+        assert_eq!(versions.len(), 1);
+        assert_eq!(versions[0].0, "old");
+    }
+
+    #[test]
+    fn publish_can_omit_compilation() {
+        let temp = tempdir().expect("failed to create temp dir");
+        let source = write_stack_source(temp.path(), "studio");
+        fs::write(temp.path().join("studio-bundle").join(".bundle"), "{}")
+            .expect("invalid marker is ignored when compilation is disabled");
+        let published = publish_stack_at_with_compilation(
+            &temp.path().join("stacks"),
+            &source,
+            false,
+            "2026-08-01-152345",
+            false,
+        )
+        .expect("publishes without compilation");
+        assert!(published.is_file());
+        assert!(!published.with_extension("estackc").exists());
+    }
+
+    #[test]
+    fn published_sidecar_matches_the_final_stack_and_bundle() {
+        let temp = tempdir().expect("failed to create temp dir");
+        let source = write_stack_source(temp.path(), "studio");
+        let bundle = temp.path().join("studio-bundle");
+        fs::write(
+            bundle.join(".bundle"),
+            r#"{"bndlid":"gt:studio","version":"1.0.0"}"#,
+        )
+        .expect("bundle marker");
+        fs::write(
+            bundle.join(".envoy").join("global_env.json"),
+            r#"{"PROJECT":"studio"}"#,
+        )
+        .expect("global environment");
+        let published = publish_stack_at(
+            &temp.path().join("stacks"),
+            &source,
+            false,
+            "2026-08-01-152345",
+        )
+        .expect("publish");
+        let sidecar = fs::read(published.with_extension("estackc")).expect("sidecar");
+        let stack_bytes = fs::read(&published).expect("published Stack");
+        let bundle_infos = Stack::new(&published)
+            .expect("published Stack loads")
+            .bundle_infos()
+            .expect("Bundle info");
+        envoy_core::compiled_stack::decode(&sidecar, &stack_bytes)
+            .expect("sidecar matches source")
+            .validate(&bundle_infos)
+            .expect("sidecar matches final Bundles");
+    }
+
+    #[test]
+    fn stack_compiles_an_existing_multihyphen_bundle_publish() {
+        let temp = tempdir().unwrap();
+        let bundle = temp.path().join("gt-ext-python");
+        fs::create_dir_all(bundle.join(".envoy")).unwrap();
+        fs::write(
+            bundle.join(".envoy").join("commands.json"),
+            r#"{"run":{"environment":[]}}"#,
+        )
+        .unwrap();
+        let published_bundle =
+            publish_test_bundle(&bundle, &temp.path().join("bundles"), "1.0", false);
+        let marker: serde_json::Value =
+            serde_json::from_slice(&fs::read(published_bundle.join(".bundle")).unwrap()).unwrap();
+        assert_eq!(marker["bndlid"], "gt:ext:python");
+
+        let source = write_stack_source(temp.path(), "studio");
+        fs::write(
+            &source,
+            format!("bundles:\n  - path: '{}'\n", published_bundle.display()),
+        )
+        .unwrap();
+        let published = publish_stack_at(&temp.path().join("stacks"), &source, false, "test")
+            .expect("compile legacy Bundle");
+        let stack = Stack::new(&published).unwrap();
+        let infos = stack.bundle_infos().unwrap();
+        assert_eq!(infos[0].bndlid(), "gt:ext:python");
+        envoy_core::compiled_stack::decode(
+            &fs::read(published.with_extension("estackc")).unwrap(),
+            &fs::read(&published).unwrap(),
+        )
+        .unwrap()
+        .validate(&infos)
+        .expect("compiled identity is preserved");
+    }
+
+    #[test]
+    fn dev_bundle_requires_opt_out_and_forced_republish_stays_live() {
+        let temp = tempdir().unwrap();
+        let bundle = temp.path().join("gt-devtool");
+        fs::create_dir_all(bundle.join(".envoy")).unwrap();
+        fs::write(
+            bundle.join(".envoy").join("commands.json"),
+            r#"{"run":{"environment":[]}}"#,
+        )
+        .unwrap();
+        let global = bundle.join(".envoy").join("global_env.json");
+        fs::write(&global, r#"{"VALUE":"old"}"#).unwrap();
+        let bundle_root = temp.path().join("bundles");
+        let published_bundle = publish_test_bundle(&bundle, &bundle_root, "dev", false);
+        let source = write_stack_source(temp.path(), "studio");
+        fs::write(
+            &source,
+            format!("bundles:\n  - path: '{}'\n", published_bundle.display()),
+        )
+        .unwrap();
+        let stack_root = temp.path().join("stacks");
+        let error = publish_stack_at(&stack_root, &source, false, "compiled").unwrap_err();
+        assert!(error.to_string().contains("--no-compile"), "{error}");
+        let stack = publish_stack_at_with_compilation(&stack_root, &source, false, "live", false)
+            .expect("explicitly publish without compiled metadata");
+        assert!(!stack.with_extension("estackc").exists());
+        fs::write(global, r#"{"VALUE":"new"}"#).unwrap();
+        publish_test_bundle(&bundle, &bundle_root, "dev", true);
+
+        let infos = Stack::new(&stack).unwrap().bundle_infos().unwrap();
+        let mut registry = envoy_core::commands::CommandRegistry::empty();
+        registry.load_from_bundles(&infos);
+        let settings = envoy_core::bundle_store::CacheSettings::resolve_with(
+            |_| None,
+            None,
+            temp.path().join("cache"),
+        );
+        let (registry, bundles) = envoy_core::bundle_store::cache_for_command(
+            registry,
+            Some(infos),
+            "run",
+            None,
+            &settings,
+        );
+        let bundles = bundles.unwrap();
+        let (env, _) =
+            envoy_core::runtime::prepare_env("run", &registry, Some(&bundles), false, None, None)
+                .expect("live republished environment");
+        assert_eq!(env.get("VALUE").map(String::as_str), Some("new"));
+        assert_eq!(
+            fs::canonicalize(&bundles[0].root).unwrap(),
+            fs::canonicalize(&published_bundle).unwrap()
+        );
+    }
+
+    #[test]
+    fn compilation_checks_bundle_paths_at_the_published_location() {
+        let temp = tempdir().expect("failed to create temp dir");
+        let source = write_stack_source(temp.path(), "studio");
+        fs::write(&source, "bundles:\n  - path: '../studio-bundle'\n").expect("relative Stack");
+        let root = temp.path().join("stacks");
+        let error =
+            publish_stack_at_with_compilation(&root, &source, false, "2026-08-01-152345", true)
+                .expect_err("relative Bundle is missing from the published location");
+        assert!(error.to_string().contains("Invalid bundle path"), "{error}");
+        assert!(!root.join("studio").join("2026-08-01-152345").exists());
+    }
+
+    #[test]
+    fn compilation_failure_does_not_publish_a_stack() {
+        let temp = tempdir().expect("failed to create temp dir");
+        let source = write_stack_source(temp.path(), "studio");
+        let bundle = temp.path().join("studio-bundle");
+        fs::write(bundle.join(".bundle"), "{}").expect("invalid published marker");
+        let root = temp.path().join("stacks");
+        let error =
+            publish_stack_at_with_compilation(&root, &source, false, "2026-08-01-152345", true)
+                .expect_err("compilation must fail");
+        assert!(error.to_string().contains("compiled Stack"));
+        assert!(!root.join("studio").join("2026-08-01-152345").exists());
     }
 
     #[test]
