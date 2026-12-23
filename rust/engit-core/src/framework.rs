@@ -484,7 +484,7 @@ mod tests {
     }
 
     #[test]
-    fn dev_bundle_requires_opt_out_and_forced_republish_stays_live() {
+    fn dev_bundle_forced_republish_refreshes_the_cached_copy() {
         let temp = tempdir().unwrap();
         let bundle = temp.path().join("gt-devtool");
         fs::create_dir_all(bundle.join(".envoy")).unwrap();
@@ -526,15 +526,20 @@ mod tests {
             "run",
             None,
             &settings,
-        );
+        )
+        .expect("cache the command's Bundles");
         let bundles = bundles.unwrap();
         let (env, _) =
             envoy_core::runtime::prepare_env("run", &registry, Some(&bundles), false, None, None)
                 .expect("live republished environment");
         assert_eq!(env.get("VALUE").map(String::as_str), Some("new"));
-        assert_eq!(
-            fs::canonicalize(&bundles[0].root).unwrap(),
-            fs::canonicalize(&published_bundle).unwrap()
+        // Development Bundles are cached like any other; the forced republish
+        // must refresh the cached copy so the environment reflects the change.
+        let cached_root = fs::canonicalize(&bundles[0].root).unwrap();
+        let cache_root = fs::canonicalize(temp.path().join("cache")).unwrap();
+        assert!(
+            cached_root.starts_with(&cache_root),
+            "dev Bundle cached at {cached_root:?}, expected under {cache_root:?}"
         );
     }
 
