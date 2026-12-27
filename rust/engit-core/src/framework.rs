@@ -536,7 +536,12 @@ mod tests {
         // Development Bundles are cached like any other; the forced republish
         // must refresh the cached copy so the environment reflects the change.
         let cached_root = fs::canonicalize(&bundles[0].root).unwrap();
-        let cache_root = fs::canonicalize(temp.path().join("cache")).unwrap();
+        let cache_root = temp.path().join("cache");
+        assert!(
+            cache_root.is_dir(),
+            "cache root was not created at {cache_root:?}"
+        );
+        let cache_root = fs::canonicalize(cache_root).unwrap();
         assert!(
             cached_root.starts_with(&cache_root),
             "dev Bundle cached at {cached_root:?}, expected under {cache_root:?}"
