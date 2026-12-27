@@ -633,8 +633,8 @@ dependencies = [
 
 [[package]]
 name = "envoy-config"
-version = "0.9.0-rc.2"
-source = "git+https://github.com/gtvfx-envoy/envoy?tag=v0.9.0-rc.2#6d4f0cad48c6f8b4ce42b79d0044b00317cfc62c"
+version = "0.9.0-rc.3"
+source = "git+https://github.com/gtvfx-envoy/envoy?tag=v0.9.0-rc.3#e3747ff4c2a3a91822920c337c8e597709b45376"
 dependencies = [
  "serde",
  "serde_yaml",
@@ -643,8 +643,8 @@ dependencies = [
 
 [[package]]
 name = "envoy-core"
-version = "0.9.0-rc.2"
-source = "git+https://github.com/gtvfx-envoy/envoy?tag=v0.9.0-rc.2#6d4f0cad48c6f8b4ce42b79d0044b00317cfc62c"
+version = "0.9.0-rc.3"
+source = "git+https://github.com/gtvfx-envoy/envoy?tag=v0.9.0-rc.3#e3747ff4c2a3a91822920c337c8e597709b45376"
 dependencies = [
  "age",
  "base64 0.22.1",
@@ -670,14 +670,15 @@ dependencies = [
 
 [[package]]
 name = "envoy-store"
-version = "0.9.0-rc.2"
-source = "git+https://github.com/gtvfx-envoy/envoy?tag=v0.9.0-rc.2#6d4f0cad48c6f8b4ce42b79d0044b00317cfc62c"
+version = "0.9.0-rc.3"
+source = "git+https://github.com/gtvfx-envoy/envoy?tag=v0.9.0-rc.3#e3747ff4c2a3a91822920c337c8e597709b45376"
 dependencies = [
  "fs4",
  "json_comments",
  "rayon",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "thiserror 1.0.69",
  "tracing",
  "windows-sys",
